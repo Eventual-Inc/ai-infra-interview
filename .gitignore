@@ -1,0 +1,5 @@
+# Only README.md and example.py belong here.
+*
+!.gitignore
+!README.md
+!example.py

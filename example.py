@@ -1,48 +1,50 @@
-"""Embed a few frames of one clip with SigLIP 2 on a Modal GPU.
+# /// script
+# dependencies = ["torch", "transformers==5.22.2", "av==19.0.2", "h5py", "pillow"]
+# ///
+"""Embed a few frames of one clip with SigLIP 2.
 
-    modal run example.py
-    modal run example.py --clip validation/0055_round_peg_1_31.7_49.6 --camera hand
+    uv run example.py data/validation/0055_round_peg_1_31.7_49.6
+    uv run example.py data/validation/0055_round_peg_1_31.7_49.6 --camera hand --n 8 --every 30
 
-Each clip folder on the ev-signal-clips volume holds one MP4 per camera and <clip>.h5, whose
-timestamps/<camera> dataset gives each frame's time in seconds from clip start.
+Each clip folder holds one MP4 per camera (hand, hama1, hama2, capture_node-camera-image) and
+<clip>.h5, whose timestamps/<camera> dataset gives each frame's time in seconds from clip start.
+Runs on an NVIDIA GPU, Apple silicon or CPU, whichever is there.
 """
 
-import modal
+import argparse
+from pathlib import Path
 
-app = modal.App("ev-example")
-image = modal.Image.debian_slim(python_version="3.12").uv_pip_install(
-    "torch", "transformers==5.22.2", "av==19.0.2", "h5py", "pillow"
-)
-clips = modal.Volume.from_name("ev-signal-clips")
+import av
+import h5py
+import torch
+from transformers import AutoModel, AutoProcessor
 
+p = argparse.ArgumentParser()
+p.add_argument("clip", type=Path)
+p.add_argument("--camera", default="hand")
+p.add_argument("--n", type=int, default=8, help="frames to embed")
+p.add_argument("--every", type=int, default=30, help="take every Nth frame (30 = 1 per second)")
+a = p.parse_args()
 
-@app.function(image=image, gpu="A10G", volumes={"/clips": clips}, timeout=600)
-def embed(clip: str, camera: str, n: int) -> None:
-    from pathlib import Path
+with h5py.File(a.clip / f"{a.clip.name}.h5", "r") as f:
+    ts = f[f"timestamps/{a.camera}"][:]
+picked, images = [], []
+with av.open(str(a.clip / f"{a.clip.name}_{a.camera}.mp4")) as c:
+    for i, frame in enumerate(c.decode(video=0)):
+        if i >= len(ts) or len(images) == a.n:
+            break
+        if i % a.every == 0:
+            picked.append(i)
+            images.append(frame.to_image())
 
-    import av
-    import h5py
-    import torch
-    from transformers import AutoModel, AutoProcessor
-
-    d = Path("/clips") / clip
-    with h5py.File(d / f"{d.name}.h5", "r") as f:
-        ts = f[f"timestamps/{camera}"][:]
-    with av.open(str(d / f"{d.name}_{camera}.mp4")) as c:
-        images = [frame.to_image() for _, frame in zip(range(n), c.decode(video=0))]
-
-    model_id = "google/siglip2-base-patch16-224"
-    model = AutoModel.from_pretrained(model_id, dtype=torch.float16).to("cuda").eval()
-    processor = AutoProcessor.from_pretrained(model_id)
-    with torch.inference_mode():
-        x = processor(images=images, return_tensors="pt").to("cuda")
-        v = model.get_image_features(pixel_values=x["pixel_values"].half())
-        v = getattr(v, "pooler_output", v)
-        v = torch.nn.functional.normalize(v.float(), dim=-1)
-    for i in range(len(images)):
-        print(f"frame {i}  t={ts[i]:.3f}s  embedding[:4]={v[i, :4].tolist()}")
-
-
-@app.local_entrypoint()
-def main(clip: str = "validation/0055_round_peg_1_31.7_49.6", camera: str = "hand", n: int = 8):
-    embed.remote(clip, camera, n)
+device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+model_id = "google/siglip2-base-patch16-224"
+model = AutoModel.from_pretrained(model_id, dtype=torch.float16 if device != "cpu" else torch.float32).to(device).eval()
+processor = AutoProcessor.from_pretrained(model_id)
+with torch.inference_mode():
+    x = processor(images=images, return_tensors="pt").to(device)
+    v = model.get_image_features(pixel_values=x["pixel_values"].to(model.dtype))
+    v = getattr(v, "pooler_output", v)
+    v = torch.nn.functional.normalize(v.float(), dim=-1).cpu()
+for i, frame in enumerate(picked):
+    print(f"frame {frame}  t={ts[frame]:.3f}s  embedding[:4]={v[i, :4].tolist()}")

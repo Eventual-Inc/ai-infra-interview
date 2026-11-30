@@ -1,14 +1,22 @@
 # ev-features
 
-`example.py` reads one clip's frames and timestamps from the Modal volume `ev-signal-clips` and
-embeds a few frames with SigLIP 2 on a GPU.
+## Data
+
+The `validation` split (131 clips, 1.5 GB) is attached to the `data-v1` release:
 
 ```bash
-pip install modal
-modal token new          # log in to the eventual-interview workspace
-modal run example.py
-modal run example.py --clip validation/0055_round_peg_1_31.7_49.6 --camera hand --n 8
+curl -LO https://github.com/Eventual-Inc/ai-infra-interview/releases/download/data-v1/validation.tar
+mkdir -p data && tar -xf validation.tar -C data
 ```
 
-List clips with `modal volume ls ev-signal-clips validation`. Copy one to your laptop with
-`modal volume get ev-signal-clips validation/0055_round_peg_1_31.7_49.6 .`
+Each clip folder holds one MP4 per camera (30 fps, 640×480) and `<clip>.h5` with each camera's
+frame timestamps.
+
+## Example
+
+`example.py` reads one clip's frames and timestamps and embeds a few frames with SigLIP 2. It runs
+on an NVIDIA GPU, Apple silicon or CPU.
+
+```bash
+uv run example.py data/validation/0055_round_peg_1_31.7_49.6
+```
